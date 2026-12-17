@@ -1,84 +1,59 @@
-from flask import Flask, render_template, request
+"""Web page for the model. Run: python app.py"""
+
+import math
+from pathlib import Path
+
+import joblib
 import pandas as pd
-import pickle
-import os
+from flask import Flask, render_template, request
 
-# Initialize Flask application
+from fields import COLUMNS, FIELDS
+
 app = Flask(__name__)
+model = joblib.load(Path(__file__).parent / "model.joblib")
 
-def evaluate_loan_eligibility(applicant_data):
-    """
-    Evaluate loan eligibility using voting classifier
-    
-    Args:
-        applicant_data (DataFrame): Loan applicant information
-    
-    Returns:
-        str: Loan eligibility result
-    """
-    try:
-        # Load pre-trained models
-        transformer_path = os.path.join(os.path.dirname(__file__), "columntrans.pkl")
-        classifier_path = os.path.join(os.path.dirname(__file__), "model.pkl")
-        
-        column_transformer = pickle.load(open(transformer_path, "rb"))
-        voting_classifier = pickle.load(open(classifier_path, "rb"))
 
-        # Transform and predict
-        transformed_data = column_transformer.fit_transform(applicant_data)
-        prediction = voting_classifier.predict(transformed_data)[0]
+def read_form(form):
+    """Returns the checked values, or raises ValueError with a message for the visitor."""
+    values = {}
+    for field in FIELDS:
+        raw = form.get(field["name"], "").strip()
+        if field["kind"] == "choice":
+            if raw not in field["options"]:
+                raise ValueError(f"Please choose a value for “{field['label']}”.")
+            values[field["name"]] = raw
+            continue
+        try:
+            number = float(raw)
+        except ValueError:
+            number = math.nan
+        # A missing number fails this check too.
+        if not field["min"] <= number <= field["max"]:
+            raise ValueError(f"“{field['label']}” must be between {field['min']} and {field['max']}.")
+        values[field["name"]] = number
+    return values
 
-        if prediction == 1:
-            return "✅ Congratulations! You are eligible for the loan. Your application shows strong credentials. 🎉"
-        else:
-            return "⚠️ Unfortunately, based on current information, loan approval may be challenging. Consider improving your credit profile. 📊"
-    
-    except Exception as e:
-        return f"Error in evaluation: {str(e)}"
-    
-@app.route("/")
+
+def predict(values):
+    row = pd.DataFrame([values], columns=COLUMNS)
+    chance = float(model.predict_proba(row)[0][1])
+    headline = "Likely to be approved" if chance >= 0.5 else "Unlikely to be approved"
+    return {"headline": headline, "detail": f"Estimated chance of approval: {chance:.0%}."}
+
+
+@app.route("/", methods=["GET", "POST"])
 def home():
-    """Render the home page"""
-    return render_template("home.html")
+    entered = {field["name"]: str(field["default"]) for field in FIELDS}
+    result = error = None
+    if request.method == "POST":
+        entered |= request.form.to_dict()
+        try:
+            result = predict(read_form(request.form))
+        except ValueError as problem:
+            error = str(problem)
+    page = render_template("index.html", fields=FIELDS, entered=entered, result=result, error=error)
+    return page, 400 if error else 200
 
-@app.route("/predict", methods=["POST"])
-def process_application():
-    """Process loan application and return eligibility result"""
-    try:
-        # Extract applicant information
-        gender = request.form.get("Gender")
-        married_status = request.form.get("Married")
-        dependents_count = float(request.form.get("Dependents"))
-        education_level = request.form.get("Education")
-        self_employed = request.form.get("Self_Employed")
-        applicant_income = float(request.form.get("ApplicantIncome"))
-        coapplicant_income = float(request.form.get("CoapplicantIncome"))
-        loan_amount = float(request.form.get("LoanAmount"))
-        loan_term = float(request.form.get("Loan_Amount_Term"))
-        credit_history = float(request.form.get("Credit_History"))
-        property_area = request.form.get("Property_Area")
-
-        # Create DataFrame with applicant data
-        applicant_df = pd.DataFrame(
-            data=[[gender, married_status, dependents_count, education_level, self_employed, 
-                   applicant_income, coapplicant_income, loan_amount, loan_term, credit_history, property_area]],
-            columns=['Gender', 'Married', 'Dependents', 'Education', 'Self_Employed',
-                    'ApplicantIncome', 'CoapplicantIncome', 'LoanAmount',
-                    'Loan_Amount_Term', 'Credit_History', 'Property_Area']
-        )
-
-        # Get eligibility result
-        result = evaluate_loan_eligibility(applicant_df)
-        return render_template("display.html", data=result)
-    
-    except Exception as e:
-        error_msg = f"An error occurred while processing your application: {str(e)}"
-        return render_template("display.html", data=error_msg)
 
 if __name__ == "__main__":
-    app.run(debug=True, host='0.0.0.0', port=5004)
-
-
-    
-
-
+    app.run(port=5004)
